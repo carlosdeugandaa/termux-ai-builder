@@ -34,6 +34,25 @@ def confirm(text: str) -> bool:
     return prompt(f"{text} (y/N)", "n").lower() in ("y", "yes")
 
 
+
+
+def ensure_task_branch(repo_root: Path, label: str) -> bool:
+    """Create a task branch before applying changes. Returns True if ok."""
+    safe = "".join(c if c.isalnum() or c in "-_" else "-" for c in label)[:30].strip("-")
+    if not safe:
+        safe = "task"
+    branch = f"agent/{safe}"
+    ok, out = git_manager.create_task_branch(repo_root, branch)
+    if not ok:
+        # If branch already exists, just try to switch to it
+        ok2, out2 = git_manager.create_task_branch(repo_root, branch)
+        if not ok2:
+            print("Could not create/switch task branch:", out2)
+            return False
+    print(f"On task branch: {branch}")
+    return True
+
+
 def choose_repo() -> Path | None:
     p = prompt("Path to target repository", str(Path.home() / "business-starter"))
     path = Path(p).expanduser().resolve()
@@ -113,6 +132,10 @@ def task_flow(repo_root: Path) -> None:
         print("Cancelled. Nothing changed.")
         return
 
+    if not ensure_task_branch(repo_root, task[:30]):
+        print("Aborted: could not switch to a task branch.")
+        return
+
     ok3, result = file_manager.apply_plan(repo_root, plan)
     if not ok3:
         print("Apply failed:", result.get("error"))
@@ -146,19 +169,8 @@ def task_flow(repo_root: Path) -> None:
 
 
 def repair_flow(repo_root: Path) -> None:
-    """Paste an error (from Vercel or terminal), get a minimal fix plan."""
-    print("Paste the error message, then a blank line to finish:")
-    lines: list[str] = []
-    while True:
-        try:
-            line = input()
-        except EOFError:
-            break
-        if not line.strip():
-            break
-        lines.append(line)
-
-    error_text = "\n".join(lines).strip()
+    """Enter an error message (single line), get a minimal fix plan."""
+    error_text = prompt("Error message (single line)")
     if not error_text:
         print("No error given.")
         return
@@ -185,6 +197,10 @@ def repair_flow(repo_root: Path) -> None:
 
     if not confirm("Apply this fix?"):
         print("Cancelled.")
+        return
+
+    if not ensure_task_branch(repo_root, "repair"):
+        print("Aborted: could not switch to a task branch.")
         return
 
     ok3, result = file_manager.apply_plan(repo_root, plan)

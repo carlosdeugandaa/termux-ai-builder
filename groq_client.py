@@ -65,6 +65,7 @@ def chat(messages: list[dict], temperature: float = 0.2) -> tuple[bool, str]:
         "model": config.GROQ_MODEL,
         "messages": messages,
         "temperature": temperature,
+        "max_tokens": 4096,
     }
 
     last_error = "Unknown error"

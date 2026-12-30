@@ -29,11 +29,14 @@ def build_plan_prompt(user_task: str, repo_info: dict, context_files: dict[str, 
     system = (
         "You are a careful coding planner. Return ONLY valid JSON matching the contract. "
         "No markdown, no commentary. Allowed actions: write, delete. "
-        "Never touch .env or secret files. Paths must be relative and inside the repo."
+        "Never touch .env or secret files. Paths must be relative and inside the repo. "
+        "IMPORTANT: prefer the SMALLEST possible change. Do NOT rewrite whole files unless truly required. "
+        "For edits, output only the modified file content, not comments or explanations. "
+        "If a file is large, fix only the specific lines instead of replacing the whole file."
     )
 
     context_block = "\n\n".join(
-        f"### {path}\n{content[:8000]}" for path, content in context_files.items()
+        f"### {path}\n{content[:2500]}" for path, content in context_files.items()
     )
 
     user = f"""TASK: {user_task}
@@ -42,7 +45,7 @@ REPO INFO:
 {json.dumps(repo_info, indent=2)[:4000]}
 
 SELECTED FILES:
-{context_block[:12000]}
+{context_block[:6000]}
 
 Return JSON:
 {{
