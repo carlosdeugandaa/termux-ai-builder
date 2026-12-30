@@ -1,27 +1,22 @@
 """
 context.py — builds the messages sent to the model within a token budget.
 
-Order of context:
-  1. INSTRUCTIONS.md        (fixed, small)
-  2. MEMORY.md              (capped)
-  3. NOTES_SUMMARY.md       (capped) + last 3 raw NOTES.md entries
-  4. Repo scan summary      (file list, scripts, branch)
-  5. Relevant file excerpts (biggest variable — trimmed first)
-  6. The user task
+Key improvements for large files:
+- If the task text mentions a file by name, we try to send its FULL content
+  when it fits in the budget.
+- If it doesn't fit, we send:
+    * head excerpt (first N chars)
+    * tail excerpt (last N chars)
+    * + matching lines for any terms quoted in the task
+- Progressive trimming as before if still over budget.
 
 Budget:
   input_budget = MAX_INPUT_TOKENS - OUTPUT_RESERVE_TOKENS
-  Tokens are estimated as chars / 4 (no tokenizer dependency).
-
-If over budget, we trim in this order:
-  1. Drop low-relevance file excerpts
-  2. Drop older NOTES entries
-  3. Shrink file excerpts
-  4. Shrink MEMORY.md
-  5. If still over, return False with a clear message
+  tokens estimated as chars / 4.
 """
 
 import json
+import re
 from pathlib import Path
 
 import config
@@ -30,7 +25,6 @@ import repo_scanner
 
 
 def est_tokens(text: str) -> int:
-    """Conservative estimate: 4 chars per token."""
     return max(1, len(text) // 4)
 
 
@@ -43,9 +37,7 @@ def _last_notes_entries(repo_root: Path, count: int = 3) -> str:
     if not notes.is_file():
         return ""
     text = notes.read_text(encoding="utf-8", errors="replace")
-    # Split on lines starting with "## "
-    parts = []
-    current = []
+    parts, current = [], []
     for line in text.splitlines():
         if line.startswith("## ") and current:
             parts.append("\n".join(current))
@@ -70,21 +62,80 @@ def _repo_summary(repo_root: Path) -> str:
     return json.dumps(summary, indent=2)
 
 
+def _find_quoted_terms(task: str) -> list[str]:
+    """Return quoted terms like "app/page.tsx" or `foo` from the task text."""
+    terms = re.findall(r'"([^"]+)"', task) + re.findall(r"`([^`]+)`", task)
+    return [t.strip() for t in terms if t.strip()]
+
+
+def _snippet_around_terms(text: str, terms: list[str], window: int = 240, max_hits: int = 12) -> str:
+    """Return small line-based excerpts around matches for the given terms."""
+    lines = text.splitlines()
+    hits = []
+    for i, line in enumerate(lines):
+        for t in terms:
+            if t and t in line:
+                start = max(0, i - 2)
+                end = min(len(lines), i + 3)
+                hits.append((start, end))
+                break
+        if len(hits) >= max_hits:
+            break
+    if not hits:
+        return ""
+    # merge overlapping ranges
+    hits.sort()
+    merged = []
+    for s, e in hits:
+        if merged and s <= merged[-1][1]:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], e))
+        else:
+            merged.append((s, e))
+    chunks = ["\n".join(lines[s:e]) for s, e in merged]
+    out = "\n...\n".join(chunks)
+    return out[:window * 4]
+
+
+def _excerpt_for_file(repo_root: Path, rel_path: str, max_chars: int, task: str) -> str:
+    """Return full content if it fits, else head+tail+matched lines."""
+    full = repo_scanner.read_safe_excerpt(repo_root, rel_path)
+    if not full:
+        return ""
+    if len(full) <= max_chars:
+        return full
+
+    # Too big: give head + tail + matching snippets
+    terms = _find_quoted_terms(task)
+    snippets = _snippet_around_terms(full, terms) if terms else ""
+
+    head_size = max_chars // 3
+    tail_size = max_chars // 3
+    snippet_size = max_chars - head_size - tail_size
+    out = []
+    out.append(f"[FILE TRUNCATED — head {head_size} chars below]")
+    out.append(full[:head_size])
+    if snippets:
+        out.append(f"\n[MATCHING SNIPPETS]\n{snippets[:snippet_size]}")
+    out.append(f"\n[TAIL {tail_size} chars]\n{full[-tail_size:]}")
+    return "\n".join(out)
+
+
 def _relevant_excerpts(repo_root: Path, task: str, files: list[str], limit_files: int, limit_chars: int) -> dict[str, str]:
     picked: dict[str, str] = {}
 
-    # 1) Files whose name appears in the task text
+    # 1) Files whose name appears in the task text (or in backticks/quotes)
+    terms = _find_quoted_terms(task)
     for f in files:
         name = Path(f).name
-        if name in task or f in task:
-            picked[f] = repo_scanner.read_safe_excerpt(repo_root, f)[:limit_chars]
+        if name in task or f in task or any(name in t or f in t for t in terms):
+            picked[f] = _excerpt_for_file(repo_root, f, limit_chars, task)
             if len(picked) >= limit_files:
                 return picked
 
     # 2) Common top-level files as fallback
     for common in ("package.json", "README.md", "NOTES.md"):
         if common in files and common not in picked:
-            picked[common] = repo_scanner.read_safe_excerpt(repo_root, common)[:limit_chars]
+            picked[common] = _excerpt_for_file(repo_root, common, limit_chars, task)
             if len(picked) >= limit_files:
                 break
 
@@ -92,44 +143,35 @@ def _relevant_excerpts(repo_root: Path, task: str, files: list[str], limit_files
 
 
 def build_messages(repo_root: Path, task: str, repo_info: dict | None = None) -> tuple[bool, list[dict] | str]:
-    """
-    Build the chat messages within the token budget.
-    Returns (True, messages) or (False, error_reason).
-    """
     root = repo_root.resolve()
     memory.ensure(root)
 
     budget = _input_budget()
-
-    instructions = memory.context_snapshot(root)["instructions"]
-    mem_text = memory.context_snapshot(root)["memory"]
-    notes_summary = memory.context_snapshot(root)["notes_summary"]
-    recent_notes = _last_notes_entries(root)
+    snap = memory.context_snapshot(root)
+    instructions = snap["instructions"]
+    mem_text = snap["memory"]
+    notes_summary = snap["notes_summary"]
     summary = _repo_summary(root)
 
     files = repo_info["files"] if repo_info else repo_scanner.scan(root)["files"]
 
-    # Progressive trimming levels
+    # Progressive trimming levels. Start generous so large files can fit.
     levels = [
-        {"files": 4, "chars": 4000, "notes_entries": 3},
-        {"files": 3, "chars": 2500, "notes_entries": 2},
-        {"files": 2, "chars": 1500, "notes_entries": 1},
-        {"files": 1, "chars": 800, "notes_entries": 1},
-        {"files": 0, "chars": 0, "notes_entries": 0},
+        {"files": 6, "chars": 40000, "notes_entries": 3},
+        {"files": 4, "chars": 20000, "notes_entries": 2},
+        {"files": 3, "chars": 8000,  "notes_entries": 2},
+        {"files": 2, "chars": 3000,  "notes_entries": 1},
+        {"files": 1, "chars": 1200,  "notes_entries": 1},
+        {"files": 0, "chars": 0,     "notes_entries": 0},
     ]
 
     last_error = "Context too large."
     for level in levels:
         excerpts = _relevant_excerpts(root, task, files, level["files"], level["chars"])
-        if level["notes_entries"] == 0:
-            recent_notes_trimmed = ""
-        else:
-            recent_notes_trimmed = _last_notes_entries(root, level["notes_entries"])
-
+        recent_notes = _last_notes_entries(root, level["notes_entries"]) if level["notes_entries"] else ""
         context_block = "\n\n".join(
             f"### {path}\n{content}" for path, content in excerpts.items()
         )
-
         user_prompt = f"""TASK: {task}
 
 PROJECT MEMORY (shared across models):
@@ -139,7 +181,7 @@ NOTES SUMMARY:
 {notes_summary}
 
 RECENT NOTES:
-{recent_notes_trimmed[:3000]}
+{recent_notes[:3000]}
 
 REPO SUMMARY:
 {summary}
@@ -161,7 +203,7 @@ Return ONLY valid JSON matching the contract described in instructions."""
 
         last_error = (
             f"Context still too large after trimming (est {est} > budget {budget} tokens). "
-            "Reduce MEMORY.md or NOTES_SUMMARY.md."
+            "Reduce MEMORY.md or NOTES_SUMMARY.md, or raise MAX_INPUT_TOKENS in .env."
         )
 
     return False, last_error
@@ -172,12 +214,12 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as td:
         root = Path(td)
         (root / ".git").mkdir()
-        (root / "README.md").write_text("# Test repo\n" * 100)
-        ok, res = build_messages(root, "Update README.md title")
+        (root / "README.md").write_text("# Test repo\n" + ("line\n" * 500))
+        ok, res = build_messages(root, 'Update README.md title "Test repo"')
         print("build ok:", ok)
         if ok:
-            print("messages:", len(res))
-            print("first role:", res[0]["role"])
-            print("second role:", res[1]["role"])
+            user_msg = res[1]["content"]
+            print("has full README:", "line" in user_msg and len(user_msg) > 1000)
+            print("approx chars:", len(user_msg))
         else:
             print("error:", res)
