@@ -1,151 +1,115 @@
 """
 agent.py — interactive coding agent for termux-ai-builder.
 
-Full cycle:
-  1. Scan a repository (read-only)
-  2. New task: ask Groq to plan, review, approve, apply (create/edit/delete)
-  3. Append NOTES.md entry after every applied change
-  4. Optional commit + push (with approval)
-  5. Repair: paste an error message, get a minimal fix plan, apply
+Multi-provider + shared memory + rich TUI + self-edit guard.
 
-Every risky action requires explicit user approval.
-Never runs raw model-generated shell strings.
-Never touches .env or secret files.
+Menu:
+  1. Scan repository
+  2. New task (plan + apply)
+  3. Repair from error
+  4. Models (providers, ping, force)
+  5. Git menu
+  6. Self-improve (edit this agent, protected files guarded)
+  7. Exit
 """
 
 from pathlib import Path
 
 import command_runner
 import config
+import context
 import file_manager
 import git_manager
-import groq_client
+import memory
 import notes_manager
 import planner
+import providers
 import repo_scanner
+import router
+import tui
 
 
-def prompt(text: str, default: str = "") -> str:
-    val = input(f"{text}{f' [{default}]' if default else ''}: ").strip()
-    return val or default
+# ── Files the agent may NOT modify when editing itself ───────
+PROTECTED_SELF_FILES = {
+    "safety.py",
+    "router.py",
+    "providers.py",
+    "config.py",
+    "memory.py",
+    ".env",
+    ".env.example",
+    ".gitignore",
+}
 
 
-def confirm(text: str) -> bool:
-    return prompt(f"{text} (y/N)", "n").lower() in ("y", "yes")
+def _is_protected(path: str) -> bool:
+    return any(path.endswith(p) or path == p for p in PROTECTED_SELF_FILES)
 
 
+def _active_label() -> tuple[str, str]:
+    """Return (provider, model) of last successful call or first configured."""
+    snap = router.status_snapshot()
+    for name, st in snap.items():
+        if st.get("last_ok"):
+            p = providers.get(name)
+            return name, (p.model if p else "")
+    avail = config.configured_providers()
+    if avail:
+        p = providers.get(avail[0])
+        return avail[0], (p.model if p else "")
+    return "(none)", ""
 
 
-def ensure_task_branch(repo_root: Path, label: str) -> bool:
-    """Create a task branch before applying changes. Returns True if ok."""
-    safe = "".join(c if c.isalnum() or c in "-_" else "-" for c in label)[:30].strip("-")
-    if not safe:
-        safe = "task"
-    branch = f"agent/{safe}"
-    ok, out = git_manager.create_task_branch(repo_root, branch)
-    if not ok:
-        # If branch already exists, just try to switch to it
-        ok2, out2 = git_manager.create_task_branch(repo_root, branch)
-        if not ok2:
-            print("Could not create/switch task branch:", out2)
-            return False
-    print(f"On task branch: {branch}")
-    return True
+def _models_map() -> dict[str, str]:
+    return {n: p.model for n, p in providers.PROVIDERS.items()}
 
 
 def choose_repo() -> Path | None:
-    """Ask for any Git project path. No hardcoded repo name."""
-    p = prompt("Path to target repository (or . for current directory)", ".")
-    path = Path(p).expanduser().resolve()
+    raw = tui.ask("Path to target repository (or . for current directory)", ".")
+    path = Path(raw).expanduser().resolve()
     if not path.is_dir():
-        print("Not a directory:", path)
+        tui.error(f"Not a directory: {path}")
         return None
     if not (path / ".git").is_dir():
-        print("Warning: this folder is not a git repository.")
+        tui.warn("This folder is not a git repository.")
     return path
 
 
-def show_plan(plan: dict) -> None:
-    """Print a readable preview of the plan."""
-    print("\n--- PLAN ---")
-    print("Summary:", plan.get("summary", "(no summary)"))
-    print("Notes:", plan.get("notes_summary", "(none)"))
-    print("\nOperations:")
-    for i, op in enumerate(plan["operations"], 1):
-        action = op["action"].upper()
-        path = op["path"]
-        if action == "WRITE":
-            content = op.get("content", "")
-            lines = content.count("\n") + 1
-            size = len(content)
-            print(f"  {i}. {action} {path} ({lines} lines, {size} bytes)")
-        else:
-            print(f"  {i}. {action} {path}")
-    print()
-
-
-def get_context_files(repo_root: Path, info: dict, task: str) -> dict[str, str]:
-    """Pick a small, relevant set of files to show Groq."""
-    context: dict[str, str] = {}
-    files = info.get("files", [])
-
-    # 1) Files whose name appears in the task text
-    for f in files:
-        name = Path(f).name
-        if name in task or f in task:
-            context[f] = repo_scanner.read_safe_excerpt(repo_root, f)
-            if len(context) >= 5:
-                break
-
-    # 2) Fall back to common top-level files
-    for common in ("package.json", "README.md", "NOTES.md"):
-        if common in files and common not in context:
-            context[common] = repo_scanner.read_safe_excerpt(repo_root, common)
-
-    return context
-
-
-def task_flow(repo_root: Path) -> None:
-    """Plan -> review -> apply -> notes -> optional commit/push."""
-    task = prompt("Describe your task")
-    if not task:
-        print("Cancelled.")
-        return
-
+def show_header(repo_root: Path) -> None:
+    memory.ensure(repo_root)
     info = repo_scanner.scan(repo_root)
-    context = get_context_files(repo_root, info, task)
+    prov, model = _active_label()
+    snap = router.status_snapshot()
+    budget = max(1000, config.MAX_INPUT_TOKENS - config.OUTPUT_RESERVE_TOKENS)
+    used = 0  # rough estimate; shown after context build
+    tui.header(
+        str(repo_root),
+        prov,
+        model,
+        snap,
+        used,
+        budget,
+        branch=info["git"]["branch"],
+    )
 
-    print(f"Sending to Groq ({len(context)} context files)...")
-    messages = planner.build_plan_prompt(task, info, context)
-    ok, raw = groq_client.chat(messages)
+
+def _print_plan_and_confirm(plan: dict, protect_self: bool) -> bool:
+    tui.show_plan(plan)
+    if protect_self:
+        blocked = [op["path"] for op in plan["operations"] if _is_protected(op["path"])]
+        if blocked:
+            tui.error("Self-edit blocked on protected files: " + ", ".join(blocked))
+            return False
+    return tui.confirm("Apply this plan?", default=False)
+
+
+def _apply_and_log(repo_root: Path, plan: dict, task: str) -> bool:
+    ok, result = file_manager.apply_plan(repo_root, plan)
     if not ok:
-        print("Groq error:", raw)
-        return
-
-    ok2, plan = planner.validate_plan(raw, repo_root)
-    if not ok2:
-        print("Invalid plan:", plan)
-        print("Raw response (first 500 chars):")
-        print(raw[:500])
-        return
-
-    show_plan(plan)
-
-    if not confirm("Apply this plan?"):
-        print("Cancelled. Nothing changed.")
-        return
-
-    if not ensure_task_branch(repo_root, task[:30]):
-        print("Aborted: could not switch to a task branch.")
-        return
-
-    ok3, result = file_manager.apply_plan(repo_root, plan)
-    if not ok3:
-        print("Apply failed:", result.get("error"))
-        return
-
-    print("\n--- APPLIED ---")
-    print(result["report"])
+        tui.error(f"Apply failed: {result.get('error')}")
+        return False
+    tui.ok("Applied.")
+    tui.info(result["report"])
 
     notes_manager.append_entry(
         repo_root,
@@ -156,152 +120,168 @@ def task_flow(repo_root: Path) -> None:
         files_deleted=result["deleted"],
         notes=plan.get("notes_summary", ""),
     )
-    print("NOTES.md updated.")
+    tui.ok("NOTES.md updated.")
 
-    if confirm("Commit changes?"):
-        msg = prompt("Commit message", f"chore: {task[:60]}")
-        ok4, out = git_manager.commit_all(repo_root, msg)
-        if not ok4:
-            print("Commit failed:", out)
-            return
-        print("Committed.")
+    # update memory state
+    prov, model = _active_label()
+    memory.set_state(
+        repo_root,
+        current_task=task[:120],
+        last_provider=prov,
+        last_model=model,
+        files_touched=result["added"] + result["modified"] + result["deleted"],
+    )
 
-        if confirm("Push to origin?"):
-            ok5, out5 = git_manager.push_current(repo_root)
-            print("Pushed." if ok5 else f"Push failed: {out5}")
+    if tui.confirm("Commit changes?", default=False):
+        msg = tui.ask("Commit message", f"chore: {task[:60]}")
+        ok2, out = git_manager.commit_all(repo_root, msg)
+        if not ok2:
+            tui.error(f"Commit failed: {out}")
+            return False
+        tui.ok("Committed.")
+        if tui.confirm("Push to origin?", default=False):
+            ok3, out3 = git_manager.push_current(repo_root)
+            tui.ok("Pushed.") if ok3 else tui.error(f"Push failed: {out3}")
+    return True
+
+
+def task_flow(repo_root: Path, protect_self: bool = False) -> None:
+    task = tui.ask("Describe your task")
+    if not task:
+        return
+    ok, messages = context.build_messages(repo_root, task)
+    if not ok:
+        tui.error(str(messages))
+        return
+    if tui._HAS_RICH:
+        with tui.spinner("Asking model..."):
+            ok2, raw = router.chat(messages)
+    else:
+        tui.info("Asking model...")
+        ok2, raw = router.chat(messages)
+    if not ok2:
+        tui.error(f"Router: {raw}")
+        return
+    ok3, plan = planner.validate_plan(raw, repo_root)
+    if not ok3:
+        tui.error(f"Invalid plan: {plan}")
+        tui.info("Raw response (first 500 chars):")
+        print(raw[:500])
+        return
+    if not _print_plan_and_confirm(plan, protect_self):
+        return
+    if not git_manager.create_task_branch(repo_root, f"agent/task-{abs(hash(task)) % 10000}"):
+        tui.warn("Could not create task branch; continuing on current branch.")
+    _apply_and_log(repo_root, plan, task)
 
 
 def repair_flow(repo_root: Path) -> None:
-    """Enter an error message (single line), get a minimal fix plan."""
-    error_text = prompt("Error message (single line)")
-    if not error_text:
-        print("No error given.")
+    err = tui.ask("Error message (single line)")
+    if not err:
         return
-
-    info = repo_scanner.scan(repo_root)
-    context = get_context_files(repo_root, info, error_text)
-
-    task = f"Fix this error with a minimal change:\n\n{error_text}"
-    messages = planner.build_plan_prompt(task, info, context)
-
-    print("Asking Groq for a fix...")
-    ok, raw = groq_client.chat(messages)
+    task = f"Fix this error with a minimal change:\n\n{err}"
+    ok, messages = context.build_messages(repo_root, task)
     if not ok:
-        print("Groq error:", raw)
+        tui.error(str(messages))
         return
-
-    ok2, plan = planner.validate_plan(raw, repo_root)
+    tui.info("Asking model for a fix...")
+    ok2, raw = router.chat(messages)
     if not ok2:
-        print("Invalid plan:", plan)
-        print("Raw:", raw[:500])
+        tui.error(f"Router: {raw}")
         return
-
-    show_plan(plan)
-
-    if not confirm("Apply this fix?"):
-        print("Cancelled.")
-        return
-
-    if not ensure_task_branch(repo_root, "repair"):
-        print("Aborted: could not switch to a task branch.")
-        return
-
-    ok3, result = file_manager.apply_plan(repo_root, plan)
+    ok3, plan = planner.validate_plan(raw, repo_root)
     if not ok3:
-        print("Apply failed:", result.get("error"))
+        tui.error(f"Invalid plan: {plan}")
         return
+    if not _print_plan_and_confirm(plan, protect_self=False):
+        return
+    _apply_and_log(repo_root, plan, f"Repair: {err[:60]}")
 
-    print("\n--- APPLIED ---")
-    print(result["report"])
 
-    first_line = error_text.splitlines()[0][:60]
-    notes_manager.append_entry(
-        repo_root,
-        title=f"Repair: {first_line}",
-        goal="Fix error",
-        files_added=result["added"],
-        files_modified=result["modified"],
-        files_deleted=result["deleted"],
-        notes=plan.get("notes_summary", ""),
-    )
-    print("NOTES.md updated.")
+def models_menu() -> None:
+    snap = router.status_snapshot()
+    tui.show_providers(snap, _models_map())
+    choice = tui.ask("Ping test which provider? (name / blank to skip)", "")
+    if choice and providers.get(choice):
+        tui.info(f"Pinging {choice}...")
+        ok, out = router._call_one(choice, [{"role": "user", "content": "Reply: PING_OK"}], 0.0)
+        tui.ok(out.strip()[:120]) if ok else tui.error(out[:200])
 
 
 def git_menu(repo_root: Path) -> None:
-    print("\n--- GIT ---")
-    print("1. Status")
-    print("2. Diff stat")
-    print("3. Recent commits")
-    print("4. Commit all changes")
-    print("5. Push current branch")
-    print("6. Back")
-
-    c = prompt("Choose", "6")
+    c = tui.ask("Git: 1 status, 2 diff stat, 3 recent, 4 commit, 5 push, 6 back", "6")
     if c == "1":
         info = git_manager.status(repo_root)
-        print("Branch:", info["branch"])
-        print("Dirty:", info["dirty"])
+        tui.info(f"Branch: {info['branch']}  Dirty: {info['dirty']}")
         print(info["status"] or "(clean)")
     elif c == "2":
         ok, out = command_runner.run_safe(repo_root, ["git", "diff", "--stat"])
-        print(out if ok else f"Error: {out}")
+        print(out if ok else out)
     elif c == "3":
         ok, out = command_runner.run_safe(repo_root, ["git", "log", "-5", "--oneline"])
-        print(out if ok else f"Error: {out}")
+        print(out)
     elif c == "4":
-        msg = prompt("Commit message")
-        if not msg:
-            print("Cancelled.")
-            return
-        ok, out = git_manager.commit_all(repo_root, msg)
-        print("Committed." if ok else f"Failed: {out}")
+        msg = tui.ask("Commit message")
+        if msg:
+            ok, out = git_manager.commit_all(repo_root, msg)
+            tui.ok("Committed.") if ok else tui.error(out)
     elif c == "5":
-        if confirm("Push current branch to origin?"):
+        if tui.confirm("Push current branch?"):
             ok, out = git_manager.push_current(repo_root)
-            print("Pushed." if ok else f"Failed: {out}")
-
-
-def menu() -> None:
-    print("\n=== termux-ai-builder ===")
-    print("1. Scan repository")
-    print("2. New task (plan + apply)")
-    print("3. Repair from error")
-    print("4. Git menu")
-    print("5. Exit")
+            tui.ok("Pushed.") if ok else tui.error(out)
 
 
 def run() -> None:
     issues = config.validate_config()
     if issues:
-        print("Config issues:")
+        tui.error("Config issues:")
         for i in issues:
-            print(" -", i)
+            tui.error(" - " + i)
         return
 
     repo_root = choose_repo()
     if not repo_root:
         return
 
-    print(f"Working on: {repo_root}")
+    show_header(repo_root)
 
     while True:
-        menu()
-        choice = prompt("Choose", "5")
+        tui.info("")
+        tui.info("=== menu ===")
+        tui.info("1. Scan repository")
+        tui.info("2. New task (plan + apply)")
+        tui.info("3. Repair from error")
+        tui.info("4. Models")
+        tui.info("5. Git menu")
+        tui.info("6. Self-improve (edit this agent)")
+        tui.info("7. Exit")
+        choice = tui.ask("Choose", "7")
 
         if choice == "1":
             info = repo_scanner.scan(repo_root)
-            print("Files:", len(info["files"]))
-            print("Scripts:", list(info["package_scripts"].keys()))
-            print("Branch:", info["git"]["branch"])
-            print("Status:", info["git"]["status"] or "(clean)")
+            tui.info(f"Files: {len(info['files'])}  Scripts: {list(info['package_scripts'].keys())}")
+            tui.info(f"Branch: {info['git']['branch']}  Status: {info['git']['status'] or '(clean)'}")
         elif choice == "2":
             task_flow(repo_root)
         elif choice == "3":
             repair_flow(repo_root)
         elif choice == "4":
-            git_menu(repo_root)
+            models_menu()
         elif choice == "5":
-            print("Bye.")
+            git_menu(repo_root)
+        elif choice == "6":
+            # Self-edit: target must be this agent repo
+            agent_repo = Path(__file__).resolve().parent
+            if repo_root.resolve() != agent_repo:
+                tui.warn("Self-improve only works when target repo is this agent repo.")
+                if tui.confirm("Switch target to the agent repo now?", default=True):
+                    repo_root = agent_repo
+                    show_header(repo_root)
+                else:
+                    continue
+            task_flow(repo_root, protect_self=True)
+        elif choice == "7":
+            tui.info("Bye.")
             return
 
 

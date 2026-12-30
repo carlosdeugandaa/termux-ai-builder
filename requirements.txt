@@ -1,0 +1,4 @@
+# Only non-stdlib dependency.
+# Provides the rich TUI (colored panels, tables, prompts, spinner).
+# Pure Python, Termux-safe. If missing, the agent falls back to plain CLI.
+rich>=13.7.0
