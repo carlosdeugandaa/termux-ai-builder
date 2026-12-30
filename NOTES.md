@@ -19,3 +19,13 @@ Next: Step 2 — setup.sh, .env.example, README.md
 - **Results:** -
 - **Notes:** Full cycle tested: scan, plan, approve, apply with backup, NOTES.md, commit, push. Backups moved to agent repo.
 - **Git commit:** pending
+
+## 2026-12-30 04:57 UTC — Milestone 2 complete + Dependabot deferred
+- **Goal:** Finish agent build and stabilize business-starter
+- **Files added:** none
+- **Files modified:** none
+- **Files deleted:** none
+- **Commands run:** none
+- **Results:** -
+- **Notes:** Agent modules complete, repair flow verified, task branch before apply added. business-starter lockfile removed; Dependabot alerts down 104->38, deferred for later. README restored.
+- **Git commit:** pending
