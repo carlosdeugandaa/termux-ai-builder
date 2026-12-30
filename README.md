@@ -1,83 +1,127 @@
 # termux-ai-builder
 
-A lightweight coding agent for **Android Termux**, **Linux**, and **macOS**.
+[![License](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![Python](https://img.shields.io/badge/python-3.8%2B-blue)](https://www.python.org/)
+[![GitHub stars](https://img.shields.io/github/stars/<your-username>/termux-ai-builder?style=social)](https://github.com/<your-username>/termux-ai-builder)
 
-It connects to the **Groq API**, inspects any Git repository, proposes a structured JSON plan, applies approved file changes safely, appends to the project's `NOTES.md`, and performs approved `git commit` and `git push`.
+A **lightweight, AI‑powered coding assistant** designed for **Android Termux**, **Linux**, and **macOS**.  It leverages the **Groq API** (or alternative providers) to analyse a repository, generate a safe JSON‑based plan, and apply minimal, approved changes while keeping a full audit trail in `NOTES.md`.
 
-> Python is the trusted controller. The AI model only proposes structured JSON operations; Python validates and applies them.
+---
+
+## Table of Contents
+
+- [Features](#features)
+- [Quick Start](#quick-start)
+- [Installation](#installation)
+- [Configuration](#configuration)
+- [Usage](#usage)
+- [Safety Model](#safety-model)
+- [Project Structure](#project-structure)
+- [Security & Best Practices](#security--best-practices)
+- [Contributing](#contributing)
+- [License](#license)
 
 ---
 
 ## Features
 
-- Works on Termux (Android), Linux, and macOS (Python 3 + git).
-- No local Node/npm required — use Vercel or your CI for builds.
-- Safe by design: strict JSON plan, path validation, secret-file blocking, command allowlist, backups before changes.
-- Approval gates before applying changes, committing, or pushing.
-- Append-only `NOTES.md` in the target repository.
-- Repair flow: paste an error and get a minimal fix plan.
-- Task branches before changes (e.g., `agent/<task>`).
-- No secrets in code: Groq API key is read only from a local `.env` (ignored by git).
+- **Cross‑platform** – works on Termux (Android), Linux and macOS with only Python 3 and Git.
+- **Zero‑node** – no npm/Yarn required; CI/CD can handle builds.
+- **Safety‑first** – strict JSON plan, path validation, secret‑file protection, automatic backups, and explicit approval steps.
+- **Provider agnostic** – Groq, GitHub Models, OpenRouter, Gemini (just add the key to `.env`).
+- **Repair mode** – paste an error line and receive a minimal fix plan.
+- **Task branches** – each operation runs on its own `agent/<task>` branch.
+- **Append‑only notes** – every change is recorded in `NOTES.md` for full traceability.
 
 ---
 
-## Requirements
+## Quick Start
 
-- Python 3 (standard library only)
-- git
-- ssh (recommended for GitHub)
-- Optional: nano for editing files
+```bash
+# Clone the repository
+git clone git@github.com:<your-username>/termux-ai-builder.git
+cd termux-ai-builder
 
-### Android (Termux)
+# Prepare environment
+cp .env.example .env
+chmod 600 .env   # keep the file private
+```
 
-Use Termux from F-Droid or official GitHub releases.
+Edit `.env` and add your Groq (or other) API key, then verify the setup:
+
+```bash
+python config.py   # → [CONFIG OK]
+python groq_client.py   # → [GROQ OK]
+```
+
+Run the agent:
+
+```bash
+python agent.py
+```
+
+Follow the interactive menu to scan, plan, repair, or manage Git.
+
+---
+
+## Installation
+
+### Prerequisites
+
+| Platform | Required Packages |
+|----------|-------------------|
+| **Termux (Android)** | `python`, `git`, `openssh`, `nano` |
+| **Linux / macOS** | `python3`, `git`, `ssh` (optional) |
+
+#### Termux
 
 ```bash
 pkg update && pkg upgrade -y
 pkg install -y python git openssh nano
 ```
 
-### Linux / macOS
+#### Linux / macOS
 
-Install `python3`, `git`, and `ssh` using your package manager. No global Python packages are required.
+Use your favourite package manager, e.g.:
+
+```bash
+# Ubuntu/Debian
+sudo apt-get install -y python3 git ssh
+
+# macOS (Homebrew)
+brew install python git
+```
+
+No additional Python packages are required – the project relies only on the standard library.
 
 ---
 
-## Installation
+## Configuration
+
+Copy the example environment file and insert your API credentials:
 
 ```bash
-git clone git@github.com:<your-username>/termux-ai-builder.git
-cd termux-ai-builder
 cp .env.example .env
-chmod 600 .env
 ```
 
-Edit `.env` and set:
+```dotenv
+# .env
+GROQ_API_KEY=your-groq-key-here
+GROQ_MODEL=llama3-8b-8192   # or any supported model
+# Optional alternative providers
+# OPENROUTER_API_KEY=...
+# GEMINI_API_KEY=...
+```
 
-- `GROQ_API_KEY` — your own Groq key
-- `GROQ_MODEL` — a currently supported Groq model
+> **Important:** `.env` is listed in `.gitignore` and must never be committed.
 
-Verify:
+Validate the configuration:
 
 ```bash
 python config.py
-python groq_client.py
 ```
 
-Expected: `[CONFIG OK]` (API key hidden) and `[GROQ OK]`.
-
----
-
-## Getting a Groq API Key
-
-1. Go to https://console.groq.com
-2. Sign in or create an account.
-3. Open **API Keys**.
-4. Create a new key and copy it.
-5. Paste it into your local `.env` file only.
-6. Never commit `.env` or share your key.
-
-If a key is ever exposed, revoke it in the Groq console and create a new one.
+You should see a masked success message.
 
 ---
 
@@ -87,78 +131,76 @@ If a key is ever exposed, revoke it in the Groq console and create a new one.
 python agent.py
 ```
 
-You will be asked for a target repository path (press Enter to use the current directory).
+### Main Menu
 
-Menu:
-
-1. **Scan repository** — files, package scripts, git branch and status.
-2. **New task (plan + apply)** — describe a task; Groq proposes a JSON plan; you review and approve before any file changes.
-3. **Repair from error** — enter a single-line error; Groq proposes a minimal fix; approve to apply.
-4. **Git menu** — status, diff stat, recent commits, commit, push (with confirmation).
+1. **Scan repository** – summarises files, scripts, Git status.
+2. **New task** – describe a change; the model returns a JSON plan; you approve before any modification.
+3. **Repair from error** – paste a single‑line error; receive a minimal fix plan.
+4. **Git utilities** – status, diff, recent commits, commit, push (all gated by confirmation).
 5. **Exit**
+
+All operations are logged in `NOTES.md` and can be reviewed later.
 
 ---
 
 ## Safety Model
 
-- The model returns strict JSON with `summary`, `operations` (`write` / `delete` only), `checks`, and `notes_summary`.
-- Path validation rejects absolute paths, `..` traversal, and paths outside the repo.
-- Secret files (`.env`, keys, credentials, tokens) are never read or sent to the model.
-- Allowlisted commands only; never `shell=True`; never raw model-generated shell strings.
-- Backups are created before changes (stored in the agent repo's `backups/` folder).
-- A task branch is created before applying changes.
-- Explicit approval is required before applying, committing, or pushing.
-- Never force-push.
-- `NOTES.md` in the target repo is append-only.
+- **JSON‑only plan** – `summary`, `operations` (`write` / `delete`), `checks`, `notes_summary`.
+- **Path safety** – rejects absolute paths, `..` traversal, and paths outside the repository.
+- **Secret protection** – files such as `.env`, keys, credentials, and tokens are never read or sent to the model.
+- **Command allow‑list** – only vetted commands are executed; `shell=True` is never used.
+- **Automatic backups** – original files are stored under `backups/` in the agent repository.
+- **Branch isolation** – each task runs on its own `agent/<task>` branch.
+- **Explicit approvals** – applying changes, committing, and pushing all require user confirmation.
 
 ---
 
-## Project Layout
+## Project Structure
 
-```text
+```
 termux-ai-builder/
-├── agent.py
-├── config.py
-├── groq_client.py
-├── repo_scanner.py
-├── planner.py
-├── file_manager.py
-├── command_runner.py
-├── notes_manager.py
-├── git_manager.py
-├── safety.py
+├── .agent/                # internal state, memory and archives
 ├── .env.example
 ├── .gitignore
+├── LICENSE
 ├── NOTES.md
 ├── README.md
-└── LICENSE
+├── agent.py
+├── config.py
+├── command_runner.py
+├── file_manager.py
+├── git_manager.py
+├── groq_client.py
+├── planner.py
+├── repo_scanner.py
+├── safety.py
+└── ... (other modules)
 ```
 
 ---
 
-## Security Reminder
+## Security & Best Practices
 
-- Never commit `.env`.
-- Never paste real keys into source files, prompts, `NOTES.md`, or chat logs.
-- Stop if a plan or command looks unexpected.
+- **Never commit** `.env` or any file containing secrets.
+- **Never paste** real keys into prompts, `NOTES.md`, or chat logs.
+- Review every generated plan before approval.
+- Keep your dependencies up‑to‑date; the project uses only the Python standard library.
+
+---
+
+## Contributing
+
+Contributions are welcome! Please:
+
+1. Fork the repository.
+2. Create a feature branch (`git checkout -b feat/your-feature`).
+3. Ensure the code follows the existing style and passes any linting.
+4. Open a Pull Request with a clear description of the change.
+
+See `CONTRIBUTING.md` for detailed guidelines.
 
 ---
 
 ## License
 
-MIT — see `LICENSE`.
-```
-
-
-
----
-
-## Multi-Provider & Rich TUI (branch: feat/multi-provider-tui)
-
-- Providers: Groq, GitHub Models, OpenRouter, Gemini (any one key in `.env` works).
-- Auto-fallback on rate limit / auth failure / transient errors.
-- Sticky: starts with the last provider that worked.
-- Shared memory in `.agent/` inside the target repo: `INSTRUCTIONS.md`, `MEMORY.md`, `STATE.json`, `NOTES_SUMMARY.md`, `archive/`.
-- Context budget enforced (`MAX_INPUT_TOKENS` − `OUTPUT_RESERVE_TOKENS`), trimmed in safe order.
-- Rich TUI with header panel, provider table, plan preview; falls back to plain CLI if `rich` not installed.
-- Self-improve menu item with protected-files guard (cannot edit `safety.py`, `router.py`, `providers.py`, `config.py`, `memory.py`, `.env`, `.env.example`, `.gitignore`).
+MIT License – see the [LICENSE](LICENSE) file for details.
