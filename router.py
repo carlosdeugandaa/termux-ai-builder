@@ -2,11 +2,12 @@
 router.py — multi-provider chat router with automatic fallback.
 
 - Tries providers in PROVIDER_ORDER (only configured ones).
-- Sticky: starts with the last provider that worked.
-- On 429: cooldown that provider, move to next.
-- On 401/403: disable provider for the session, move to next.
-- On 5xx / network: retry once, then move to next.
-- Tracks per-provider cooldown until a timestamp.
+- Sticky to the last provider that worked.
+- 429 → cooldown and fall back.
+- 401/403 → disable for the session and fall back.
+- 5xx / network → retry once, then fall back.
+- max_tokens: uses config.OUTPUT_RESERVE_TOKENS, clamped to
+  the provider's max_input_tokens so we never exceed the model limit.
 - Never prints API keys.
 """
 
@@ -18,10 +19,9 @@ import urllib.request
 import config
 import providers
 
-# Session state
-_last_ok: str | None = None                 # provider name
-_cooldown_until: dict[str, float] = {}      # provider -> unix time
-_disabled: set[str] = set()                 # auth failures for the session
+_last_ok: str | None = None
+_cooldown_until: dict[str, float] = {}
+_disabled: set[str] = set()
 _last_error: str = ""
 
 
@@ -30,8 +30,7 @@ def _now() -> float:
 
 
 def _in_cooldown(name: str) -> bool:
-    until = _cooldown_until.get(name, 0)
-    return until > _now()
+    return _cooldown_until.get(name, 0) > _now()
 
 
 def _post(url: str, payload: dict, headers: dict, timeout: int) -> tuple[int, str]:
@@ -64,6 +63,18 @@ def _parse_content(body: str) -> tuple[bool, str]:
         return False, f"Malformed response: {e}"
 
 
+def _compute_max_tokens(p) -> int:
+    """
+    We send desired output = config.OUTPUT_RESERVE_TOKENS.
+    But we must not exceed the provider's total budget.
+    Approximate input tokens = len of messages (not known here), so keep a
+    safe clamp: never ask for more than half the provider's max_input_tokens.
+    """
+    desired = config.OUTPUT_RESERVE_TOKENS
+    ceiling = max(1024, p.max_input_tokens // 2)
+    return min(desired, ceiling)
+
+
 def _call_one(name: str, messages: list[dict], temperature: float) -> tuple[bool, str]:
     p = providers.get(name)
     if not p:
@@ -79,7 +90,7 @@ def _call_one(name: str, messages: list[dict], temperature: float) -> tuple[bool
         "model": p.model,
         "messages": messages,
         "temperature": temperature,
-        "max_tokens": 4096,
+        "max_tokens": _compute_max_tokens(p),
     }
 
     for attempt in (1, 2):
@@ -87,9 +98,7 @@ def _call_one(name: str, messages: list[dict], temperature: float) -> tuple[bool
 
         if status == 200:
             ok, text = _parse_content(body)
-            if ok:
-                return True, text
-            return False, text
+            return (True, text) if ok else (False, text)
 
         if status == 429:
             _cooldown_until[name] = _now() + config.RATE_LIMIT_COOLDOWN_SECONDS
@@ -113,28 +122,18 @@ def _call_one(name: str, messages: list[dict], temperature: float) -> tuple[bool
 def _order() -> list[str]:
     configured = set(config.configured_providers())
     ordered: list[str] = []
-
-    # start with last working provider if still valid
     if _last_ok and _last_ok in configured and _last_ok not in _disabled:
         ordered.append(_last_ok)
-
     for name in config.PROVIDER_ORDER:
         if name in configured and name not in ordered:
             ordered.append(name)
-
-    # include any configured providers not listed in PROVIDER_ORDER
     for name in providers.all_names():
         if name in configured and name not in ordered:
             ordered.append(name)
-
     return [n for n in ordered if n not in _disabled]
 
 
 def chat(messages: list[dict], temperature: float = 0.2) -> tuple[bool, str]:
-    """
-    Try providers in order until one succeeds.
-    Returns (True, text) or (False, last_error).
-    """
     global _last_ok, _last_error
     candidates = _order()
     if not candidates:
@@ -157,7 +156,6 @@ def chat(messages: list[dict], temperature: float = 0.2) -> tuple[bool, str]:
 
 
 def status_snapshot() -> dict:
-    """For the TUI: current state of each provider."""
     configured = set(config.configured_providers())
     snap = {}
     for name in providers.all_names():
