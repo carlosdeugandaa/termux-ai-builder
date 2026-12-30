@@ -54,11 +54,14 @@ def ensure_task_branch(repo_root: Path, label: str) -> bool:
 
 
 def choose_repo() -> Path | None:
-    p = prompt("Path to target repository", str(Path.home() / "business-starter"))
+    """Ask for any Git project path. No hardcoded repo name."""
+    p = prompt("Path to target repository (or . for current directory)", ".")
     path = Path(p).expanduser().resolve()
     if not path.is_dir():
         print("Not a directory:", path)
         return None
+    if not (path / ".git").is_dir():
+        print("Warning: this folder is not a git repository.")
     return path
 
 
