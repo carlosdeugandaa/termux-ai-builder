@@ -150,3 +150,15 @@ MIT — see `LICENSE`.
 ```
 
 
+
+---
+
+## Multi-Provider & Rich TUI (branch: feat/multi-provider-tui)
+
+- Providers: Groq, GitHub Models, OpenRouter, Gemini (any one key in `.env` works).
+- Auto-fallback on rate limit / auth failure / transient errors.
+- Sticky: starts with the last provider that worked.
+- Shared memory in `.agent/` inside the target repo: `INSTRUCTIONS.md`, `MEMORY.md`, `STATE.json`, `NOTES_SUMMARY.md`, `archive/`.
+- Context budget enforced (`MAX_INPUT_TOKENS` − `OUTPUT_RESERVE_TOKENS`), trimmed in safe order.
+- Rich TUI with header panel, provider table, plan preview; falls back to plain CLI if `rich` not installed.
+- Self-improve menu item with protected-files guard (cannot edit `safety.py`, `router.py`, `providers.py`, `config.py`, `memory.py`, `.env`, `.env.example`, `.gitignore`).
