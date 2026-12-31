@@ -150,7 +150,16 @@ def _order() -> list[str]:
     return [n for n in ordered if n not in _disabled]
 
 
-def chat(messages: list[dict], temperature: float = 0.2) -> tuple[bool, str]:
+def _looks_like_json(text: str) -> bool:
+    t = (text or "").strip()
+    if not t:
+        return False
+    if t.startswith("```"):
+        t = t.strip("`")
+    return t.startswith("{") and t.endswith("}")
+
+
+def chat(messages: list[dict], temperature: float = 0.2, require_json: bool = False) -> tuple[bool, str]:
     global _last_ok, _last_error
     candidates = _order()
     if not candidates:
@@ -163,6 +172,9 @@ def chat(messages: list[dict], temperature: float = 0.2) -> tuple[bool, str]:
             continue
         ok, out = _call_one(name, messages, temperature)
         if ok:
+            if require_json and not _looks_like_json(out):
+                errors.append(f"{name}: non-JSON reply (trying next)")
+                continue
             _last_ok = name
             _last_error = ""
             return True, out

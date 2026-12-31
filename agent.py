@@ -155,10 +155,10 @@ def task_flow(repo_root: Path, protect_self: bool = False) -> None:
         return
     if tui._HAS_RICH:
         with tui.spinner("Asking model..."):
-            ok2, raw = router.chat(messages)
+            ok2, raw = router.chat(messages, require_json=True)
     else:
         tui.info("Asking model...")
-        ok2, raw = router.chat(messages)
+        ok2, raw = router.chat(messages, require_json=True)
     if not ok2:
         tui.error(f"Router: {raw}")
         return
@@ -185,7 +185,7 @@ def repair_flow(repo_root: Path) -> None:
         tui.error(str(messages))
         return
     tui.info("Asking model for a fix...")
-    ok2, raw = router.chat(messages)
+    ok2, raw = router.chat(messages, require_json=True)
     if not ok2:
         tui.error(f"Router: {raw}")
         return
