@@ -39,3 +39,13 @@ Next: Step 2 — setup.sh, .env.example, README.md
 - **Results:** -
 - **Notes:** Replaced the entire README with a premium layout: added badges, table of contents, clearer sections (features, quick start, installation, configuration, usage, safety model, project structure, security, contributing, license), and improved wording for a public‑facing repository.
 - **Git commit:** pending
+
+## 2026-12-31 00:17 UTC — Multi-provider + TUI + large-file edits
+- **Goal:** Upgrade agent: multi-provider routing, shared memory, context budget, rich TUI, large-file append/replace.
+- **Files added:** providers.py, router.py, memory.py, context.py, tui.py, requirements.txt, INSTRUCTIONS.md
+- **Files modified:** config.py, .env.example, agent.py, planner.py, file_manager.py, README.md
+- **Files deleted:** none
+- **Commands run:** python config.py, python providers.py, python router.py, python memory.py, python context.py, python planner.py, python file_manager.py, python agent.py
+- **Results:** All self-tests passed; agent runs with rich TUI and multi-provider fallback.
+- **Notes:** PRs merged. Large-file support via append/replace; router clamps max_tokens to provider; context sends full target file when it fits, else head+tail+matches; budgets raised to 64000/24000.
+- **Git commit:** pending
