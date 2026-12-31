@@ -127,7 +127,7 @@ def _relevant_excerpts(repo_root: Path, task: str, files: list[str], limit_files
     terms = _find_quoted_terms(task)
     for f in files:
         name = Path(f).name
-        if name in task or f in task or any(name in t or f in t for t in terms):
+        if name in task or f in task or any(name in t or f in t for t in terms) or any(part in task for part in f.split("/")[-2:] if part):
             picked[f] = _excerpt_for_file(repo_root, f, limit_chars, task)
             if len(picked) >= limit_files:
                 return picked
