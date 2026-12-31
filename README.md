@@ -32,6 +32,9 @@ A **lightweight, AI‑powered coding assistant** designed for **Android Termux**
 - **Repair mode** – paste an error line and receive a minimal fix plan.
 - **Task branches** – each operation runs on its own `agent/<task>` branch.
 - **Append‑only notes** – every change is recorded in `NOTES.md` for full traceability.
+- **Multi‑provider routing** – automatically falls back to alternative models if the primary provider fails or exceeds token limits.
+- **Rich TUI** – interactive terminal UI for scanning, planning, and Git utilities.
+- **Large‑file edit support** – efficient append/replace operations for files that exceed token budgets.
 
 ---
 
@@ -92,7 +95,13 @@ sudo apt-get install -y python3 git ssh
 brew install python git
 ```
 
-No additional Python packages are required – the project relies only on the standard library.
+**Python dependencies** – the project now includes a few optional packages (e.g., `rich` for the TUI). Install them with:
+
+```bash
+pip install -r requirements.txt
+```
+
+If you prefer a pure‑standard‑library setup, the core functionality still works without them.
 
 ---
 
@@ -174,6 +183,12 @@ termux-ai-builder/
 ├── planner.py
 ├── repo_scanner.py
 ├── safety.py
+├── requirements.txt      # optional Python dependencies (e.g., rich)
+├── providers.py          # multi‑provider routing logic
+├── router.py
+├── memory.py
+├── context.py
+├── tui.py                # rich terminal UI
 └── ... (other modules)
 ```
 
@@ -184,7 +199,7 @@ termux-ai-builder/
 - **Never commit** `.env` or any file containing secrets.
 - **Never paste** real keys into prompts, `NOTES.md`, or chat logs.
 - Review every generated plan before approval.
-- Keep your dependencies up‑to‑date; the project uses only the Python standard library.
+- Keep your dependencies up‑to‑date; the project uses only the Python standard library unless you install optional packages.
 
 ---
 

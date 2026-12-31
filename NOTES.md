@@ -49,3 +49,23 @@ Next: Step 2 — setup.sh, .env.example, README.md
 - **Results:** All self-tests passed; agent runs with rich TUI and multi-provider fallback.
 - **Notes:** PRs merged. Large-file support via append/replace; router clamps max_tokens to provider; context sends full target file when it fits, else head+tail+matches; budgets raised to 64000/24000.
 - **Git commit:** pending
+
+## 2026-12-31 00:43 UTC — Update README.md to reflect the current state of termux-ai-b
+- **Goal:** Update README.md to reflect the current state of termux-ai-builder:
+- **Files added:** none
+- **Files modified:** README.md
+- **Files deleted:** none
+- **Commands run:** none
+- **Results:** -
+- **Notes:** Added bullets for multi‑provider routing, rich TUI, and large‑file edit support; updated Installation section to mention optional Python dependencies via requirements.txt; listed new modules in Project Structure.
+- **Git commit:** pending
+
+## 2026-12-31 00:43 UTC — chore: Update README.md to reflect the current state of term
+- **Goal:** chore: Update README.md to reflect the current state of termux-ai-b
+- **Files added:** none
+- **Files modified:** none
+- **Files deleted:** none
+- **Commands run:** none
+- **Results:** -
+- **Notes:** Auto-logged by git_manager.commit_all
+- **Git commit:** (pending)
