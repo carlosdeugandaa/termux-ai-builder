@@ -111,6 +111,19 @@ def validate_plan(raw_text: str, repo_root: Path) -> tuple[bool, dict | str]:
             ok, err = is_safe_content(content)
             if not ok:
                 return False, f"Operation {i}: {err}"
+
+            # Guard: block write to existing file unless it is a stub replacement
+            # (i.e. much smaller than the existing file).
+            existing = (repo_root / path)
+            if existing.exists():
+                old_size = len(existing.read_text(encoding="utf-8", errors="replace"))
+                new_size = len(content)
+                if new_size < old_size * 0.5:
+                    return False, (
+                        f"Operation {i}: write would shrink existing {path} from "
+                        f"{old_size} to {new_size} bytes. Use replace or append instead."
+                    )
+
             clean_ops.append({"action": "write", "path": path, "content": content})
 
         elif action == "append":
