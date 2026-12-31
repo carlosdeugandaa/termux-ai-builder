@@ -3,6 +3,7 @@
 [![License](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Python](https://img.shields.io/badge/python-3.8%2B-blue)](https://www.python.org/)
 [![Stars](https://img.shields.io/github/stars/carlosdeugandaa/termux-ai-builder?style=flat-square&color=2563EB)](https://github.com/carlosdeugandaa/termux-ai-builder)
+
 A **lightweight, AI‑powered coding assistant** designed for **Android Termux**, **Linux**, and **macOS**.  It leverages the **Groq API** (or alternative providers) to analyse a repository, generate a safe JSON‑based plan, and apply minimal, approved changes while keeping a full audit trail in `NOTES.md`.
 
 ---
