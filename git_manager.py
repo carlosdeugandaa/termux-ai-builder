@@ -10,6 +10,8 @@ git_manager.py — safe Git workflow helpers.
 import subprocess
 from pathlib import Path
 
+import notes_manager
+
 
 def _run(args: list[str], cwd: Path, timeout: int = 30) -> tuple[bool, str]:
     try:
@@ -35,7 +37,24 @@ def create_task_branch(repo_root: Path, name: str) -> tuple[bool, str]:
     return ok, out or f"Switched to branch {name}"
 
 
-def commit_all(repo_root: Path, message: str) -> tuple[bool, str]:
+def commit_all(repo_root: Path, message: str, *, notes_title: str | None = None, notes_details: str | None = None) -> tuple[bool, str]:
+    """
+    Stage all changes, auto-append a NOTES.md entry, then commit.
+    The NOTES entry is included in the same commit so it never gets lost.
+    """
+    # 1) Auto-append NOTES entry BEFORE staging so it lands in this commit
+    try:
+        notes_manager.append_entry(
+            repo_root,
+            title=notes_title or message[:60],
+            goal=message,
+            notes=notes_details or "Auto-logged by git_manager.commit_all",
+            commit="(pending)",
+        )
+    except Exception as e:
+        # Never block commit on notes failure
+        print(f"[warn] notes auto-log failed: {e}")
+
     ok, out = _run(["git", "add", "-A"], repo_root)
     if not ok:
         return False, out
