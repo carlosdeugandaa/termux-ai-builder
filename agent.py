@@ -170,8 +170,8 @@ def task_flow(repo_root: Path, protect_self: bool = False) -> None:
         return
     if not _print_plan_and_confirm(plan, protect_self):
         return
-    if not git_manager.create_task_branch(repo_root, f"agent/task-{abs(hash(task)) % 10000}"):
-        tui.warn("Could not create task branch; continuing on current branch.")
+    # Auto task branch disabled.
+    # Create a branch yourself (e.g. git checkout -b docs/...) before running a task.
     _apply_and_log(repo_root, plan, task)
 
 
