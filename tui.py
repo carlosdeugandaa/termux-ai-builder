@@ -100,10 +100,17 @@ def ask(text: str, default: str = "") -> str:
 
 
 def confirm(text: str, default: bool = False) -> bool:
-    if _HAS_RICH:
-        return Confirm.ask(text, default=default)
-    ans = input(f"{text} (y/N) ").strip().lower()
-    return ans in ("y", "yes") if not default else ans not in ("n", "no")
+    """
+    Plain input() only. Empty Enter never triggers an action.
+    Requires explicit 'y' or 'yes' to return True.
+    """
+    try:
+        ans = input(f"{text} (y/N) ").strip().lower()
+    except EOFError:
+        return False
+    if not ans:
+        return False
+    return ans in ("y", "yes")
 
 
 # ── Plan preview ─────────────────────────────────────────────
