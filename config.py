@@ -59,7 +59,7 @@ OPENROUTER_API_KEY = _str("OPENROUTER_API_KEY")
 OPENROUTER_MODEL = _str("OPENROUTER_MODEL", "meta-llama/llama-3.3-70b-instruct:free")
 
 GEMINI_API_KEY = _str("GEMINI_API_KEY")
-GEMINI_MODEL = _str("GEMINI_MODEL", "gemini-2.0-flash")
+GEMINI_MODEL = _str("GEMINI_MODEL", "gemini-3.8-flash")
 
 # ── Router settings ──────────────────────────────────────────
 PROVIDER_ORDER = [

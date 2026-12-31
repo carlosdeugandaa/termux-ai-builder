@@ -53,14 +53,31 @@ def _post(url: str, payload: dict, headers: dict, timeout: int) -> tuple[int, st
 
 
 def _parse_content(body: str) -> tuple[bool, str]:
+    """
+    Try OpenAI-style JSON first. If the provider returns plain text
+    (GitHub Models sometimes answers with a short plain string when the
+    prompt is trivial), accept it.
+    """
+    stripped = (body or "").strip()
+    if not stripped:
+        return False, "Empty response body."
     try:
-        parsed = json.loads(body)
+        parsed = json.loads(stripped)
+    except json.JSONDecodeError:
+        # Plain-text reply (not JSON) — accept as content
+        return True, stripped
+
+    # OpenAI-style response
+    try:
         content = parsed["choices"][0]["message"]["content"]
-        if not isinstance(content, str):
-            return False, "Malformed response: content not text."
-        return True, content
-    except (KeyError, IndexError, json.JSONDecodeError) as e:
-        return False, f"Malformed response: {e}"
+        if isinstance(content, str):
+            return True, content
+        return False, "Malformed response: content not text."
+    except (KeyError, IndexError, TypeError):
+        # Some providers return {"error": "..."} or other shapes
+        if isinstance(parsed, dict) and "error" in parsed:
+            return False, f"Provider error: {parsed['error']}"
+        return False, f"Unexpected response shape: {stripped[:200]}"
 
 
 def _compute_max_tokens(p) -> int:
